@@ -98,12 +98,16 @@ class ActionPermission(BasePermission):
     """
     Permisos de Django por acción de la view, para endpoints que no son un CRUD
     de un modelo. La view declara `required_perms = {'list': [...], 'create': [...]}`
-    (`'<app>.<codename>'`); una acción sin entrada se deniega.
+    (`'<app>.<codename>'`, hacen falta todos); una acción sin entrada se deniega.
+    Para "alguno de estos" declara `required_any_perms = {'list': [...]}`: alcanza con uno.
     """
 
     def has_permission(self, request, view):
         user = request.user
         if not (user and user.is_authenticated):
             return False
+        any_perms = getattr(view, 'required_any_perms', {}).get(view.action)
+        if any_perms:
+            return any(user.has_perm(perm) for perm in any_perms)
         perms = getattr(view, 'required_perms', {}).get(view.action)
         return bool(perms) and user.has_perms(perms)

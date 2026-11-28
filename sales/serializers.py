@@ -65,7 +65,7 @@ class SaleSerializer(serializers.ModelSerializer):
             'id', 'client', 'client_name', 'payment_method', 'payment_method_display', 'subtotal',
             'discount_percent', 'discount_reason', 'total', 'note', 'status', 'status_display',
             'items_count', 'units', 'exchange_deadline', 'created_at', 'created_by', 'created_by_email',
-            'voided_at', 'voided_by', 'voided_by_email', 'void_reason',
+            'voided_at', 'voided_by', 'voided_by_email', 'void_reason', 'cash_session', 'void_cash_session',
         ]
         read_only_fields = fields
 
@@ -167,6 +167,7 @@ class ExchangeSerializer(serializers.ModelSerializer):
             'id', 'sale', 'client', 'client_name', 'status', 'status_display', 'returned_total', 'new_total',
             'difference', 'unreturned_amount', 'payment_method', 'payment_method_display', 'note',
             'created_at', 'created_by', 'created_by_email', 'voided_at', 'voided_by', 'voided_by_email', 'void_reason',
+            'cash_session', 'void_cash_session',
         ]
         read_only_fields = fields
 

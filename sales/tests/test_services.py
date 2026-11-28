@@ -40,7 +40,7 @@ class SaleFixtureMixin(VariantFixtureMixin):
         self.b = self.make(color=self.red)
         apply_movements([(self.a, 10), (self.b, 10)], StockMovement.INGRESO, StockMovement.COMPRA)
         self.seller = User.objects.create_user(email='seller@test.com', password='x')
-        self.admin = user_with('admin@test.com', 'apply_discount')
+        self.admin = user_with('admin@test.com', 'apply_discount', 'void_sale', 'void_exchange')
 
 
 class DiscountedPriceTests(TestCase):

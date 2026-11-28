@@ -6,6 +6,7 @@ from rest_framework.decorators import action
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.response import Response
 
+from cash.services import require_open_session
 from core.pagination import DefaultPagination
 from core.permissions import ActionPermission
 from sales.filters import ExchangeFilter, SaleFilter
@@ -38,7 +39,8 @@ class SaleViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Retriev
     """
     Ventas. Se registran (descuentan stock), se consultan y se anulan (devuelven el stock). No se editan ni
     se borran: no hay PUT/PATCH/DELETE. Los permisos son por acción (`sales.view_sale`, `sales.add_sale`,
-    `sales.void_sale`); aplicar descuento exige además `sales.apply_discount`.
+    `sales.void_sale` o `sales.void_sale_in_session`); aplicar descuento exige además `sales.apply_discount`.
+    Registrar exige un turno de caja abierto y vigente del usuario.
     """
 
     queryset = Sale.objects.select_related('client', 'created_by', 'voided_by').annotate(
@@ -49,8 +51,9 @@ class SaleViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Retriev
         'list': ['sales.view_sale'],
         'retrieve': ['sales.view_sale'],
         'create': ['sales.add_sale'],
-        'void': ['sales.void_sale'],
     }
+    # Anula cualquier venta (`void_sale`) o las de su turno abierto (`void_sale_in_session`): lo decide el servicio.
+    required_any_perms = {'void': ['sales.void_sale', 'sales.void_sale_in_session']}
     pagination_class = DefaultPagination
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     filterset_class = SaleFilter
@@ -84,6 +87,9 @@ class SaleViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Retriev
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        key = data['idempotency_key']
+        # Reintentar una venta ya registrada no exige turno: devuelve la misma (aunque el turno ya se haya cerrado).
+        retry = bool(key) and Sale.objects.filter(idempotency_key=key).exists()
         sale, created = create_sale(
             request.user,
             [(item['variant'], item['quantity']) for item in data['items']],
@@ -92,7 +98,8 @@ class SaleViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Retriev
             discount_percent=data['discount_percent'],
             discount_reason=data['discount_reason'],
             note=data['note'],
-            idempotency_key=data['idempotency_key'],
+            idempotency_key=key,
+            cash_session=None if retry else require_open_session(request.user),
         )
         return Response(self._detail(sale), status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
@@ -120,8 +127,8 @@ class ExchangeViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Ret
         'retrieve': ['sales.view_exchange'],
         'create': ['sales.add_exchange'],
         'preview': ['sales.add_exchange'],
-        'void': ['sales.void_exchange'],
     }
+    required_any_perms = {'void': ['sales.void_exchange', 'sales.void_exchange_in_session']}
     pagination_class = DefaultPagination
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     filterset_class = ExchangeFilter
@@ -161,6 +168,7 @@ class ExchangeViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Ret
         sale, returned, new = self._lines(data)
         exchange = create_exchange(
             request.user, sale, returned, new, payment_method=data['payment_method'], note=data['note'],
+            cash_session=require_open_session(request.user),
         )
         return Response(self._detail(exchange), status=status.HTTP_201_CREATED)
 

@@ -4,6 +4,7 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from cash.services import open_session
 from clients.models import Client
 from products.tests.test_variants import VariantFixtureMixin
 from sales.models import Exchange, PaymentMethod, Sale
@@ -25,6 +26,8 @@ class SaleApiTests(VariantFixtureMixin, TestCase):
         self.seller = user_with('seller@test.com', 'view_sale', 'add_sale')
         self.admin = user_with('admin@test.com', 'view_sale', 'add_sale', 'void_sale', 'apply_discount')
         self.api = self.client_for(self.seller)
+        open_session(self.seller)
+        open_session(self.admin)
         self.client_obj = Client.objects.create(first_name='Ana', last_name='Paz', email='ana@test.com', origin='other')
 
     def client_for(self, user):

@@ -57,6 +57,7 @@ INSTALLED_APPS = [
     'products',
     'stock',
     'sales',
+    'cash',
 ]
 
 MIDDLEWARE = [
@@ -230,6 +231,9 @@ SPECTACULAR_SETTINGS = {
         # `status` de recuentos (borrador/confirmado/cancelado) y de ventas y cambios (completada/anulada).
         'StockCountStatusEnum': 'stock.models.StockCount.STATUS_CHOICES',
         'SaleStatusEnum': 'sales.models.Sale.Status',
+        'CashMovementReasonEnum': 'cash.models.CashMovement.REASON_CHOICES',
+        # Conserva el nombre que ya tenía el motivo de stock (no cambiarlo rompe los tipos del front).
+        'ReasonEnum': 'stock.models.StockMovement.REASON_CHOICES',
     },
 }
 

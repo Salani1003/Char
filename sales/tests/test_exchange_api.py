@@ -5,6 +5,7 @@ from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from cash.services import open_session
 from sales.models import Exchange, Sale
 from sales.services import create_exchange, create_sale
 from sales.tests.test_exchange_services import ExchangeFixtureMixin
@@ -21,6 +22,8 @@ class ExchangeApiTests(ExchangeFixtureMixin, TestCase):
         self.clerk = user_with('clerk@test.com', 'view_exchange', 'add_exchange', 'view_sale')
         self.boss = user_with('boss@test.com', 'view_exchange', 'add_exchange', 'void_exchange', 'view_sale', 'void_sale')
         self.api = self.api_for(self.clerk)
+        open_session(self.clerk)
+        open_session(self.boss)
 
     def api_for(self, user):
         api = APIClient()

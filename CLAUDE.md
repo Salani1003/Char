@@ -184,8 +184,42 @@ No linter/formatter is configured in this repo currently.
   `has_exchanges` (sólo cambios activos), `min_total`, `max_total`, `date_from`/`date_to` (inclusivos, hora de Buenos Aires),
   `search` (cliente, nota, SKU). Permisos por acción (`core/permissions.py::ActionPermission`): `view_sale`, `add_sale`,
   `void_sale`, `apply_discount`, `view_exchange`, `add_exchange` (crear y preview), `void_exchange`. Vendedor: ver y crear
-  ventas y cambios; Administrador todo (anular y descontar). El admin es de sólo consulta. Guía de API para el front:
+  ventas y cambios; Administrador todo (anular y descontar). Registrar una venta o un cambio exige un turno de caja abierto y
+  vigente, y el Vendedor sólo anula lo de su turno abierto (ver `cash/`). El admin es de sólo consulta. Guía de API para el front:
   `docs/sales-brief.md` (contratos, pantallas y orden de implementación).
+
+- `cash/` — caja: resumen por medio de pago, turnos y movimientos manuales de efectivo.
+  **Resumen** `GET cash/summary/` (sin modelos): `cash.reports.cash_summary(start, end, created_by=None)` trabaja con un rango
+  fecha-hora `[start, end)` (`day_range` convierte fechas en hora local). **Contabilidad por fecha del evento**: una venta (o la
+  diferencia a pagar de un cambio, sólo si es > 0) suma el día de `created_at`; anularla resta el día de `voided_at`
+  (`voids_total`, negativo), así un día pasado nunca cambia. Las anulaciones se atribuyen a quien registró la venta/cambio, no
+  a quien anula. Siempre vienen los cinco medios de pago; `net` = ventas + cambios + anulaciones; `discounts_given` sólo de
+  ventas completadas. Parámetros: `date_from` y `date_to` van las dos o ninguna (sin ninguna: hoy; máx. 366 días) y
+  `created_by`. Permisos (en `Sale.Meta.permissions`): `sales.view_cash_summary` (la propia caja; pedir otro `created_by` → 403;
+  Vendedor y Administrador) y `sales.view_all_cash_summary` (todos; sólo Administrador).
+  **Turnos** (`CashSession`, `cash-sessions/`): de un **usuario** (uno abierto por usuario: restricción única parcial) y sólo
+  valen el día local en que se abren; pasada la medianoche está **vencido** (`is_stale`) y hay que cerrarlo para seguir operando
+  (409 `session_stale`; un turno vencido de otro usuario no bloquea a los demás; `?stale=true` lo lista). `POST` abre (el efectivo
+  inicial se sugiere con lo contado en el último cierre del usuario y queda en `suggested_opening_cash`), `GET current/` trae el
+  propio (404 `no_open_session` + sugerido), `POST {id}/close/` cierra (cada uno el suyo; el de otro exige
+  `close_any_cashsession`). Al cerrar se calcula el **esperado una sola vez** y se congela con lo contado y la diferencia (nota
+  obligatoria si hay diferencia; el esperado se ve siempre, no hay conteo a ciegas). Un turno cerrado no se reabre. Un turno
+  vencido se cierra con `closed_at` = fin del día de apertura (23:59:59 local) y `closed_recorded_at` = el cierre real.
+  `cash.reports.session_breakdown`: esperado = efectivo inicial + ventas en efectivo + diferencias de cambios en efectivo −
+  anulaciones restadas en este turno ± movimientos. **Toda venta y cambio del local exigen turno abierto y vigente**: lo resuelve
+  el endpoint (`cash.services.require_open_session`) y se lo pasa a `create_sale`/`create_exchange` como `cash_session`, que lo
+  bloquea y revalida (otros canales, como una tienda online, pasan `None`: no hay cajón; las ventas anteriores a los turnos
+  también quedan con `cash_session=null`). Reintentar una venta idempotente no exige turno. `preview` tampoco.
+  **Anular** (`sales.services._void_cash_session`): `void_sale`/`void_exchange` anulan cualquiera; `void_sale_in_session`/
+  `void_exchange_in_session` (Vendedor) sólo lo de su turno abierto (403 si no). Lo anulado de un turno **abierto** simplemente
+  deja de contar en su esperado (no resta nada). Lo de un turno **cerrado** (sólo `void_*`): si era efectivo se resta del esperado
+  del turno abierto de quien anula (`void_cash_session`; sin turno vigente → 409), así el cierre anterior no cambia nunca; si no
+  era efectivo, o es anterior a los turnos, no resta. Para corregir una venta vieja: abrir turno, anular y volver a cargarla.
+  **Movimientos** (`CashMovement`, `cash-movements/`): retiros, gastos, depósitos e ingresos manuales sobre un turno abierto y
+  vigente; inmutables (un error se corrige con otro movimiento); sólo Administrador (`add_cashmovement`/`view_cashmovement`).
+  Permisos: Vendedor `view/add/close_cashsession` (los suyos); Administrador además `close_any`/`view_all`. El admin es de sólo
+  consulta. `core/permissions.py::ActionPermission` admite `required_any_perms` ("alguno de"). Guía para el front:
+  `docs/cash-brief.md`.
 
 - `core/media.py` — adaptador de almacenamiento de imágenes: `ImageStorage`
   (`upload`/`delete`/`url`) + `CloudinaryImageStorage`, elegido con `settings.IMAGE_STORAGE`

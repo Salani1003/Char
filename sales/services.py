@@ -7,6 +7,8 @@ from django.db.models import F
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
+from cash import services as cash_services
+from cash.exceptions import NoOpenSession, SessionStale
 from products.models import ProductVariant
 from sales.exceptions import SaleError
 from sales.models import Exchange, ExchangeItem, PaymentMethod, Sale, SaleItem
@@ -20,6 +22,47 @@ __all__ = [
 ]
 
 CENT = Decimal('0.01')
+
+
+def _void_cash_session(document, user, perm_any, perm_own, affects_cash):
+    """
+    Reglas de turno al anular una venta o un cambio (`document`); devuelve el turno del que se resta el efectivo
+    (o `None`). Sin `user` (llamada del sistema) no hay reglas. Bloquea los turnos involucrados.
+
+    - De un turno **abierto** del propio usuario: alcanza `perm_own` (o `perm_any`). No resta nada: lo anulado deja
+      de contar en el esperado de ese turno. Si el turno está vencido hay que cerrarlo primero.
+    - De un turno abierto de otro: sólo `perm_any`; tampoco resta.
+    - De un turno **cerrado**: sólo `perm_any`, y si era efectivo se resta del turno abierto de quien anula (que
+      debe tener uno vigente): el cierre anterior no cambia nunca.
+    - Sin turno (anterior a esta función): sólo `perm_any`; no resta nada, ese efectivo nunca entró en un cierre.
+    """
+    if user is None:
+        return None
+    own = cash_services.get_open_session(user)
+    locked = cash_services.lock_sessions(document.cash_session_id, own.pk if own else None)
+    can_any = user.has_perm(perm_any)
+    source = locked.get(document.cash_session_id)
+    denied = PermissionDenied('Sólo podés anular lo registrado en tu turno de caja abierto.')
+
+    if source is not None and source.is_open:
+        if source.opened_by_id == user.pk:
+            if source.is_stale:
+                raise SessionStale(source)
+            if not (can_any or user.has_perm(perm_own)):
+                raise denied
+        elif not can_any:
+            raise denied
+        return None
+
+    if not can_any:
+        raise denied
+    if source is None or not affects_cash:
+        return None
+    if own is None:
+        raise NoOpenSession('Para anular esto abrí tu turno de caja: el efectivo se resta del esperado de tu turno.')
+    if own.is_stale:
+        raise SessionStale(own)
+    return locked[own.pk]
 
 
 def discounted_price(list_price, percent):
@@ -67,6 +110,7 @@ def _validate_sale(user, lines, payment_method, client, discount_percent):
 
 def create_sale(
     user, lines, payment_method, client=None, discount_percent=0, discount_reason='', note='', idempotency_key=None,
+    cash_session=None,
 ):
     """
     Registra una venta y descuenta el stock en una sola transacción. `lines` es una lista de
@@ -76,6 +120,8 @@ def create_sale(
     y no queda nada guardado.
 
     Con `idempotency_key`, reintentar la misma venta no la duplica: devuelve la ya registrada.
+    `cash_session` es el turno de caja donde se registra (el punto de venta del local lo exige y lo resuelve;
+    otros canales, como una tienda online, pasan `None`: no hay cajón). Se bloquea y se revalida abierto y vigente.
     Devuelve `(venta, creada)`.
     """
     if idempotency_key:
@@ -86,10 +132,12 @@ def create_sale(
 
     try:
         with transaction.atomic():
+            if cash_session is not None:
+                cash_session = cash_services.lock_open_session(cash_session)
             sale = Sale.objects.create(
                 client=client, payment_method=payment_method, discount_percent=discount_percent,
                 discount_reason=discount_reason, note=note, idempotency_key=idempotency_key or None,
-                subtotal=Decimal('0'), total=Decimal('0'), created_by=user,
+                subtotal=Decimal('0'), total=Decimal('0'), created_by=user, cash_session=cash_session,
             )
             items, subtotal, total = [], Decimal('0'), Decimal('0')
             for variant, quantity in loaded:
@@ -123,7 +171,8 @@ def void_sale(sale, user=None, reason=''):
     Anula una venta: devuelve el stock (`reverse_operation`, una sola operación de anulación) y la marca
     `anulada`. Exige un motivo. No se anula una venta ya anulada ni una con cambios activos (primero se
     anulan los cambios). Bloquea la venta, así una anulación no corre a la vez con un cambio ni con otra
-    anulación. Devuelve la venta.
+    anulación. Con `user`, aplica las reglas de turno de `_void_cash_session` (`sales.void_sale` anula
+    cualquiera; `sales.void_sale_in_session`, sólo lo de su turno abierto). Devuelve la venta.
     """
     reason = (reason or '').strip()
     if not reason:
@@ -134,13 +183,17 @@ def void_sale(sale, user=None, reason=''):
             raise SaleError({'detail': 'La venta ya está anulada.'})
         if sale.exchanges.filter(status=Sale.Status.COMPLETADA).exists():
             raise SaleError({'detail': 'La venta tiene cambios: anulá primero los cambios.'})
+        void_session = _void_cash_session(
+            sale, user, 'sales.void_sale', 'sales.void_sale_in_session', sale.payment_method == PaymentMethod.EFECTIVO,
+        )
         operation = sale.stock_operations.get(reason=StockMovement.VENTA)
         reverse_operation(operation, user=user, note=f'Anulación de venta #{sale.pk}')
         sale.status = Sale.Status.ANULADA
         sale.voided_at = timezone.now()
         sale.voided_by = user
         sale.void_reason = reason
-        sale.save(update_fields=['status', 'voided_at', 'voided_by', 'void_reason'])
+        sale.void_cash_session = void_session
+        sale.save(update_fields=['status', 'voided_at', 'voided_by', 'void_reason', 'void_cash_session'])
         return sale
 
 
@@ -218,7 +271,7 @@ def preview_exchange(sale, returned, new_lines):
     return {key: priced[key] for key in ('returned_total', 'new_total', 'difference', 'unreturned_amount')}
 
 
-def create_exchange(user, sale, returned, new_lines, payment_method='', note=''):
+def create_exchange(user, sale, returned, new_lines, payment_method='', note='', cash_session=None):
     """
     Registra un cambio sobre `sale`: `returned` es una lista de `(ítem de la venta, cantidad)` (lo que vuelve) y
     `new_lines` una de `(variante, cantidad)` (lo que se lleva; puede estar vacía). Atómico: ingresa lo devuelto
@@ -228,10 +281,13 @@ def create_exchange(user, sale, returned, new_lines, payment_method='', note='')
     No hay devoluciones de dinero: con diferencia positiva el cliente paga y `payment_method` es obligatorio;
     con diferencia cero o negativa no hay pago (un `payment_method` enviado se ignora) y lo no compensado queda
     en `unreturned_amount`. Plazo: `EXCHANGE_WINDOW_DAYS` desde la venta. Se bloquea la venta (igual que
-    `void_sale`) y los ítems devueltos. Devuelve el cambio.
+    `void_sale`) y los ítems devueltos. `cash_session` es el turno de caja del local (ver `create_sale`); la
+    diferencia a pagar entra a ese turno. Devuelve el cambio.
     """
     with transaction.atomic():
         sale = Sale.objects.select_for_update().get(pk=sale.pk)
+        if cash_session is not None:
+            cash_session = cash_services.lock_open_session(cash_session)
         priced = _price_exchange(sale, returned, new_lines, lock=True)
         difference = priced['difference']
         if difference > 0:
@@ -242,6 +298,7 @@ def create_exchange(user, sale, returned, new_lines, payment_method='', note='')
         exchange = Exchange.objects.create(
             sale=sale, payment_method=payment_method, returned_total=priced['returned_total'],
             new_total=priced['new_total'], difference=difference, note=note, created_by=user,
+            cash_session=cash_session,
         )
         label = f'Cambio #{exchange.pk} (venta #{sale.pk})'
         apply_movements(
@@ -272,7 +329,9 @@ def void_exchange(exchange, user=None, reason=''):
     Anula un cambio: deshace sus dos operaciones de stock (vuelve a entrar lo que se llevó y sale lo que se había
     devuelto), libera las unidades para poder cambiarlas de nuevo y lo marca `anulado`. Exige un motivo. Falla
     (400, `InsufficientStock`) si las unidades que habían entrado ya se vendieron. Bloquea primero la venta,
-    como `void_sale` y `create_exchange`. Devuelve el cambio.
+    como `void_sale` y `create_exchange`. Con `user`, aplica las reglas de turno de `_void_cash_session`
+    (`sales.void_exchange` anula cualquiera; `sales.void_exchange_in_session`, sólo lo de su turno abierto).
+    Devuelve el cambio.
     """
     reason = (reason or '').strip()
     if not reason:
@@ -282,6 +341,10 @@ def void_exchange(exchange, user=None, reason=''):
         exchange = Exchange.objects.select_for_update().get(pk=exchange.pk)
         if exchange.status == Exchange.Status.ANULADA:
             raise SaleError({'detail': 'El cambio ya está anulado.'})
+        void_session = _void_cash_session(
+            exchange, user, 'sales.void_exchange', 'sales.void_exchange_in_session',
+            exchange.payment_method == PaymentMethod.EFECTIVO,
+        )
         note = f'Anulación de cambio #{exchange.pk}'
         # Primero lo que salió (vuelve a entrar, no puede fallar) y después lo que había entrado.
         for reason_code in (StockMovement.CAMBIO_SALIDA, StockMovement.CAMBIO_ENTRADA):
@@ -293,5 +356,6 @@ def void_exchange(exchange, user=None, reason=''):
         exchange.voided_at = timezone.now()
         exchange.voided_by = user
         exchange.void_reason = reason
-        exchange.save(update_fields=['status', 'voided_at', 'voided_by', 'void_reason'])
+        exchange.void_cash_session = void_session
+        exchange.save(update_fields=['status', 'voided_at', 'voided_by', 'void_reason', 'void_cash_session'])
         return exchange

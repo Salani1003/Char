@@ -6,6 +6,7 @@ from django.core.management import call_command
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from cash.services import open_session
 from products.tests.test_variants import VariantFixtureMixin
 from sales.services import create_sale
 from stock.models import StockMovement
@@ -30,6 +31,7 @@ class SalesRolesTests(VariantFixtureMixin, TestCase):
     def api(self, role):
         user = User.objects.create_user(email=f'{role.lower()}@test.com', password='x')
         user.groups.add(Group.objects.get(name=role))
+        open_session(user)
         client = APIClient()
         client.force_authenticate(User.objects.get(pk=user.pk))
         return client
@@ -55,12 +57,17 @@ class SalesRolesTests(VariantFixtureMixin, TestCase):
         sale, _ = create_sale(User.objects.first(), [(self.a, 1)], 'efectivo')
         self.assertEqual(self.seller_api.post(f'/api/sales/{sale.pk}/void/', {'reason': 'x'}, format='json').status_code, 403)
 
-    def test_seller_cannot_void_an_exchange(self):
-        sale = self.seller_api.post('/api/sales/', self.sale_payload(), format='json').data
+    def test_seller_voids_only_what_is_in_their_own_open_session(self):
+        mine = self.seller_api.post('/api/sales/', self.sale_payload(), format='json').data
         exchange = self.seller_api.post('/api/exchanges/', {
-            'sale': sale['id'], 'returned_items': [{'sale_item': sale['items'][0]['id'], 'quantity': 1}],
+            'sale': mine['id'], 'returned_items': [{'sale_item': mine['items'][0]['id'], 'quantity': 1}],
         }, format='json').data
-        self.assertEqual(self.seller_api.post(f'/api/exchanges/{exchange["id"]}/void/', {'reason': 'x'}, format='json').status_code, 403)
+        # Lo que se hizo en el turno de otro (el del Administrador) no lo puede anular.
+        theirs = self.admin_api.post('/api/sales/', self.sale_payload(), format='json').data
+        self.assertEqual(self.seller_api.post(f'/api/sales/{theirs["id"]}/void/', {'reason': 'x'}, format='json').status_code, 403)
+        # Lo de su turno sí: primero el cambio y después la venta.
+        self.assertEqual(self.seller_api.post(f'/api/exchanges/{exchange["id"]}/void/', {'reason': 'x'}, format='json').status_code, 200)
+        self.assertEqual(self.seller_api.post(f'/api/sales/{mine["id"]}/void/', {'reason': 'x'}, format='json').status_code, 200)
 
     def test_administrator_does_everything(self):
         sale = self.admin_api.post('/api/sales/', self.sale_payload(discount_percent=10), format='json')

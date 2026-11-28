@@ -1,16 +1,31 @@
 import django_filters
 from django.db.models import Exists, OuterRef
+from rest_framework.exceptions import ValidationError
 
 from sales.models import Exchange, PaymentMethod, Sale, SaleItem
 
 __all__ = ['SaleFilter', 'ExchangeFilter']
 
 
+class CashSessionFilter(django_filters.CharFilter):
+    """`?cash_session=12` (de ese turno) o `?cash_session=null` (sin turno: anteriores a los turnos y otros canales)."""
+
+    def filter(self, qs, value):
+        if value in (None, ''):
+            return qs
+        if value == 'null':
+            return qs.filter(cash_session__isnull=True)
+        if not value.isdigit():
+            raise ValidationError({'cash_session': 'Enviá el id de un turno o "null".'})
+        return qs.filter(cash_session_id=int(value))
+
+
 class SaleFilter(django_filters.FilterSet):
     """
     Filtros de ventas: `client`, `status`, `payment_method`, `created_by`, `product` / `variant` (ventas que
     incluyen ese producto o variante), `has_discount`, `has_exchanges` (con algún cambio activo),
-    `min_total` / `max_total` y rango de fechas `date_from` / `date_to` (inclusivos, hora local).
+    `min_total` / `max_total`, `cash_session` (id de un turno o `null`) y rango de fechas `date_from` / `date_to`
+    (inclusivos, hora local).
     """
 
     payment_method = django_filters.ChoiceFilter(choices=PaymentMethod.choices)
@@ -22,12 +37,13 @@ class SaleFilter(django_filters.FilterSet):
     variant = django_filters.NumberFilter(method='filter_variant')
     has_discount = django_filters.BooleanFilter(method='filter_has_discount')
     has_exchanges = django_filters.BooleanFilter(method='filter_has_exchanges')
+    cash_session = CashSessionFilter()
 
     class Meta:
         model = Sale
         fields = [
             'client', 'status', 'payment_method', 'created_by', 'product', 'variant', 'has_discount',
-            'has_exchanges', 'min_total', 'max_total', 'date_from', 'date_to',
+            'has_exchanges', 'min_total', 'max_total', 'date_from', 'date_to', 'cash_session',
         ]
 
     def filter_product(self, queryset, name, value):
@@ -54,7 +70,8 @@ class ExchangeFilter(django_filters.FilterSet):
     payment_method = django_filters.ChoiceFilter(choices=PaymentMethod.choices)
     date_from = django_filters.DateFilter(field_name='created_at', lookup_expr='date__gte')
     date_to = django_filters.DateFilter(field_name='created_at', lookup_expr='date__lte')
+    cash_session = CashSessionFilter()
 
     class Meta:
         model = Exchange
-        fields = ['sale', 'client', 'status', 'payment_method', 'created_by', 'date_from', 'date_to']
+        fields = ['sale', 'client', 'status', 'payment_method', 'created_by', 'date_from', 'date_to', 'cash_session']

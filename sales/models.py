@@ -54,6 +54,15 @@ class Sale(models.Model):
     voided_at = models.DateTimeField('anulada el', null=True, blank=True)
     voided_by = _user_fk('anulada por')
     void_reason = models.CharField('motivo de anulación', max_length=500, blank=True)
+    cash_session = models.ForeignKey(
+        'cash.CashSession', null=True, blank=True, on_delete=models.PROTECT, related_name='sales',
+        verbose_name='turno', help_text='Turno de caja en el que se registró. Vacío: fuera de un cajón (anteriores a los turnos).',
+    )
+    void_cash_session = models.ForeignKey(
+        'cash.CashSession', null=True, blank=True, on_delete=models.PROTECT, related_name='voided_sales',
+        verbose_name='turno de la anulación',
+        help_text='Turno del que se restó el efectivo al anular algo de un turno ya cerrado.',
+    )
 
     class Meta:
         verbose_name = 'venta'
@@ -62,6 +71,9 @@ class Sale(models.Model):
         permissions = [
             ('void_sale', 'Puede anular ventas'),
             ('apply_discount', 'Puede aplicar descuentos en una venta'),
+            ('view_cash_summary', 'Puede ver el resumen de su propia caja'),
+            ('view_all_cash_summary', 'Puede ver el resumen de la caja de todos'),
+            ('void_sale_in_session', 'Puede anular las ventas de su turno de caja abierto'),
         ]
         constraints = [
             models.CheckConstraint(condition=Q(total__gte=0), name='sale_total_gte_0'),
@@ -127,12 +139,24 @@ class Exchange(models.Model):
     voided_at = models.DateTimeField('anulado el', null=True, blank=True)
     voided_by = _user_fk('anulado por')
     void_reason = models.CharField('motivo de anulación', max_length=500, blank=True)
+    cash_session = models.ForeignKey(
+        'cash.CashSession', null=True, blank=True, on_delete=models.PROTECT, related_name='exchanges',
+        verbose_name='turno', help_text='Turno de caja en el que se registró. Vacío: fuera de un cajón (anteriores a los turnos).',
+    )
+    void_cash_session = models.ForeignKey(
+        'cash.CashSession', null=True, blank=True, on_delete=models.PROTECT, related_name='voided_exchanges',
+        verbose_name='turno de la anulación',
+        help_text='Turno del que se restó el efectivo al anular algo de un turno ya cerrado.',
+    )
 
     class Meta:
         verbose_name = 'cambio'
         verbose_name_plural = 'cambios'
         ordering = ['-created_at', '-id']
-        permissions = [('void_exchange', 'Puede anular cambios')]
+        permissions = [
+            ('void_exchange', 'Puede anular cambios'),
+            ('void_exchange_in_session', 'Puede anular los cambios de su turno de caja abierto'),
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=Q(difference__gt=0) | Q(payment_method=''), name='exchange_payment_only_if_difference',
